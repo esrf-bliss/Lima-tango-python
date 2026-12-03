@@ -58,6 +58,9 @@ import numpy
 import struct
 import time
 import re
+import queue
+import threading
+import traceback
 
 # Before loading lima.core, must find out the version the plug-in
 # was compiled with - horrible hack ...
@@ -177,6 +180,70 @@ def _make_buffer_param_fget_fset(control_sub, params_base, field, enum_key=None)
         getattr(sub, set_params)(params)
 
     return fget, fset
+
+
+class _EventPusher:
+    """Pushes the Tango change events of a device from its own thread.
+
+    Lima calls the image status callback from its own thread, and
+    ``CtControl::prepareAcq`` waits for that thread to be idle. Pushing an
+    event needs the device's serialization monitor, which a running command
+    (e.g. ``prepareAcq``) holds: pushing from the callback would block it
+    until ``prepareAcq`` fails with "ImageStatusCallback still active".
+    The callback only queues the events, and this thread pushes them, in
+    order, once the monitor is free.
+    """
+
+    _RETRY_DELAY = 0.1
+
+    def __init__(self, device):
+        self.__device = weakref.ref(device)
+        self.__queue = queue.SimpleQueue()
+        self.__stopped = threading.Event()
+        self.__thread = threading.Thread(
+            target=self.__run, name=f"{device.get_name()} event pusher", daemon=True
+        )
+        self.__thread.start()
+
+    def push_change_event(self, *args):
+        """Queue a change event. Same arguments as `Device.push_change_event`."""
+        if not self.__stopped.is_set():
+            self.__queue.put(args)
+
+    def stop(self, timeout=5):
+        """Stop pushing events: the queued events are dropped."""
+        self.__stopped.set()
+        self.__queue.put(None)
+        self.__thread.join(timeout)
+
+    def __run(self):
+        while True:
+            args = self.__queue.get()
+            if args is None or self.__stopped.is_set():
+                return
+            self.__push(args)
+
+    def __push(self, args):
+        # A command which holds the monitor for longer than its timeout makes
+        # the push fail: retry, the last events of an acquisition (e.g. the
+        # final acq_status) must not be lost.
+        while not self.__stopped.is_set():
+            device = self.__device()
+            if device is None:
+                return
+            try:
+                device.push_change_event(*args)
+                return
+            except tango.DevFailed as e:
+                if e.args[0].reason != "API_CommandTimedOut":
+                    traceback.print_exc()
+                    return
+            except Exception:
+                traceback.print_exc()
+                return
+            finally:
+                del device
+            self.__stopped.wait(self._RETRY_DELAY)
 
 
 class LimaCCDs(Device):
@@ -363,10 +430,12 @@ class LimaCCDs(Device):
     class ImageStatusCallback(core.CtControl.ImageStatusCallback):
         DefaultMaxEventRate = 25
 
-        def __init__(self, device, control, events=False):
+        def __init__(self, device, control, event_pusher, events=False):
             core.CtControl.ImageStatusCallback.__init__(self)
             self.__events = events
             self.__device = weakref.ref(device)
+            # Do not push the events from the Lima thread: see _EventPusher
+            self.__event_pusher = event_pusher
             self.__control = weakref.ref(control)
             self.__last_base_image_ready = None
             self.__last_counter_ready = None
@@ -404,27 +473,28 @@ class LimaCCDs(Device):
                 last_image_saved = image_status.LastImageSaved
 
                 device = self.__device()
+                pusher = self.__event_pusher
                 if self.__last_base_image_ready != last_base_image_ready:
-                    device.push_change_event(
+                    pusher.push_change_event(
                         "last_base_image_ready", last_base_image_ready
                     )
                     self.__last_base_image_ready = last_base_image_ready
                 if self.__last_counter_ready != last_counter_ready:
-                    device.push_change_event("last_counter_ready", last_counter_ready)
+                    pusher.push_change_event("last_counter_ready", last_counter_ready)
                 if self.__last_image_acquired != last_image_acquired:
-                    device.push_change_event("last_image_acquired", last_image_acquired)
+                    pusher.push_change_event("last_image_acquired", last_image_acquired)
                     self.__last_image_acquired = last_image_acquired
                 if self.__last_image_ready != last_image_ready:
-                    device.push_change_event("last_image_ready", last_image_ready)
+                    pusher.push_change_event("last_image_ready", last_image_ready)
                     self.__last_image_ready = last_image_ready
                     if (last_image_ready >= 0) and self.__image_events_push_data:
                         control = self.__control()
                         image = control.ReadImage(last_image_ready)
                         category = self.DataArrayCategory.Image
                         data = device._image_2_data_array(image, category)
-                        device.push_change_event("last_image", "DATA_ARRAY", data)
+                        pusher.push_change_event("last_image", "DATA_ARRAY", data)
                 if self.__last_image_saved != last_image_saved:
-                    device.push_change_event("last_image_saved", last_image_saved)
+                    pusher.push_change_event("last_image_saved", last_image_saved)
                     self.__last_image_saved = last_image_saved
 
                 self.__last_event_time = time.time()
@@ -445,7 +515,7 @@ class LimaCCDs(Device):
                     self.__last_acq_status = None
                 else:
                     self.__last_acq_status = status
-                self.__device().push_change_event(
+                self.__event_pusher.push_change_event(
                     "acq_status", _acqstate2string(status)
                 )
 
@@ -466,6 +536,9 @@ class LimaCCDs(Device):
     # ------------------------------------------------------------------
     @core.DEB_MEMBER_FUNCT
     def delete_device(self):
+        event_pusher = getattr(self, "_LimaCCDs__event_pusher", None)
+        if event_pusher is not None:
+            event_pusher.stop()
         try:
             m = get_camera_module(self.LimaCameraType)
         except ImportError:
@@ -773,8 +846,9 @@ class LimaCCDs(Device):
             self.__control.video().registerImageCallback(self.__video_image_cbk)
 
         # INIT events on last_image_ready
+        self.__event_pusher = _EventPusher(self)
         self.__image_status_cbk = self.ImageStatusCallback(
-            self, self.__control, events=self.TangoEvent
+            self, self.__control, self.__event_pusher, events=self.TangoEvent
         )
         self.__control.registerImageStatusCallback(self.__image_status_cbk)
 
@@ -2410,7 +2484,11 @@ class LimaCCDs(Device):
     ##@brief pushing the acquisition status
     def _push_status(self):
         status = self.__control.getStatus()
-        self.push_change_event("acq_status", _acqstate2string(status.AcquisitionStatus))
+        # Through the event pusher, so that it is not sent before the
+        # acq_status events the image status callback has already queued
+        self.__event_pusher.push_change_event(
+            "acq_status", _acqstate2string(status.AcquisitionStatus)
+        )
 
     ##@brief start an acquisition
     #
