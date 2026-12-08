@@ -755,6 +755,7 @@ For more details about the camera device interface, please have a look on the fo
   Rayonix HS <../../../../camera/rayonixhs/doc/tango>
   Roper Scientific <../../../../camera/roperscientific/doc/tango>
   Simulator <../../../../camera/simulator/doc/tango>
+  SVCam <../../../../camera/svcam/doc/tango>
   SlsDetector <../../../../camera/slsdetector/doc/tango>
   Ueye <../../../../camera/ueye/doc/tango>
   Ultra <../../../../camera/ultra/doc/tango>
