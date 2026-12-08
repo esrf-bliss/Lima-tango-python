@@ -748,6 +748,7 @@ For more details about the camera device interface, please have a look on the fo
   PCO <../../../../camera/pco/doc/tango>
   Perkin Elmer <../../../../camera/perkinelmer/doc/tango>
   Pixirad <../../../../camera/pixirad/doc/tango>
+  Princeton <../../../../camera/princeton/doc/tango>
   Photonic Science <../../../../camera/photonicscience/doc/tango>
   PointGrey <../../../../camera/pointgrey/doc/tango>
   Prosilica <../../../../camera/prosilica/doc/tango>
