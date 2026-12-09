@@ -364,6 +364,7 @@ saving_zbuffer_<field>	     rw	     ...                     The allocation param
 saving_jp2k_codec     	     rw	     DevString               The codec used for compression
                                                                - :code:`OPENJPH`, the open source htjp2k implementation (default)
                                                                - :code:`KAKADU`, a proprietary implementation of the htjp2k algorithm
+                                                               - :code:`OPENJPEG`, legacy alias of :code:`OPENJPH`
 saving_jp2k_comp_ratio	     rw	     DevDouble               The allocation parameters for saving compression buffers [0. - 10.]
 ============================ ======= ======================= =======================================================================================
 

@@ -1946,6 +1946,9 @@ class LimaCCDs(Device):
     @RequiresSystemFeature("core.CtSaving.setJp2kCompressionCodec")
     @core.DEB_MEMBER_FUNCT
     def saving_jp2k_codec(self, data):
+        # OPENJPEG: legacy name still sent by BLISS <= 2.4
+        if data.upper() == "OPENJPEG":
+            data = "OPENJPH"
         value = getDictValue(self.__SavingJp2kCompressionCodec, data.upper())
         if value is None:
             PyTango.Except.throw_exception(
